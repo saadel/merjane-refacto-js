@@ -3,7 +3,6 @@ import {
 	afterEach,
 } from 'vitest';
 import {type FastifyInstance} from 'fastify';
-import supertest from 'supertest';
 import {eq} from 'drizzle-orm';
 import {type DeepMockProxy, mockDeep} from 'vitest-mock-extended';
 import {asValue} from 'awilix';
@@ -21,7 +20,7 @@ import {buildFastify} from '@/fastify.js';
 const DAY = 24 * 60 * 60 * 1000;
 const daysFromNow = (days: number) => new Date(Date.now() + (days * DAY));
 
-describe('MyController Integration Tests', () => {
+describe('OrderController Integration Tests', () => {
 	let fastify: FastifyInstance;
 	let database: Database;
 	let notificationServiceMock: DeepMockProxy<INotificationService>;
@@ -44,13 +43,15 @@ describe('MyController Integration Tests', () => {
 		return database.transaction(tx => {
 			const productList = tx.insert(products).values(productsToInsert).returning({productId: products.id}).all();
 			const order = tx.insert(orders).values([{}]).returning({orderId: orders.id}).get();
-			tx.insert(ordersToProducts).values(productList.map(p => ({orderId: order!.orderId, productId: p.productId}))).run();
-			return order!.orderId;
+			tx.insert(ordersToProducts).values(productList.map(p => ({orderId: order.orderId, productId: p.productId}))).run();
+			return order.orderId;
 		});
 	}
 
+	// `fastify.inject` avoids real TCP sockets: no keep-alive socket can reach a previous test's server.
 	async function processOrder(orderId: number) {
-		return supertest(fastify.server).post(`/orders/${orderId}/processOrder`);
+		const response = await fastify.inject({method: 'POST', url: `/orders/${orderId}/processOrder`});
+		return {status: response.statusCode, headers: response.headers, body: response.json<unknown>()};
 	}
 
 	async function processSingleProduct(product: ProductInsert): Promise<Product> {
@@ -77,9 +78,12 @@ describe('MyController Integration Tests', () => {
 	it('should process a mixed order and apply every product rule', async () => {
 		const orderId = createOrder(createProducts());
 
-		await processOrder(orderId);
+		const response = await processOrder(orderId);
 
-		const stock = Object.fromEntries((await database.select().from(products)).map(p => [p.name, p.available]));
+		expect(response.status).toBe(200);
+
+		const storedProducts = await database.select().from(products);
+		const stock = Object.fromEntries(storedProducts.map(p => [p.name, p.available]));
 		expect(stock).toEqual({
 			'USB Cable': 29,
 			'USB Dongle': 0,
@@ -94,6 +98,45 @@ describe('MyController Integration Tests', () => {
 		expect(notificationServiceMock.sendExpirationNotification).toHaveBeenCalledWith('Milk', expect.any(Date));
 		expect(notificationServiceMock.sendOutOfStockNotification).toHaveBeenCalledOnce();
 		expect(notificationServiceMock.sendOutOfStockNotification).toHaveBeenCalledWith('Grapes');
+	});
+
+	it('should fail with a 500 when the order does not exist (legacy behaviour)', async () => {
+		const response = await processOrder(999);
+
+		expect(response.status).toBe(500);
+	});
+
+	it('should fail with a 500 when processing a product fails', async () => {
+		notificationServiceMock.sendDelayNotification.mockImplementation(() => {
+			throw new Error('notification provider down');
+		});
+		const orderId = createOrder([{
+			leadTime: 10, available: 0, type: 'NORMAL', name: 'USB Dongle',
+		}]);
+
+		const response = await processOrder(orderId);
+
+		expect(response.status).toBe(500);
+	});
+
+	it('should keep earlier products updated when a later product fails (no transaction, legacy behaviour)', async () => {
+		notificationServiceMock.sendDelayNotification.mockImplementation(() => {
+			throw new Error('notification provider down');
+		});
+		const orderId = createOrder([
+			{
+				leadTime: 15, available: 30, type: 'NORMAL', name: 'USB Cable',
+			},
+			{
+				leadTime: 10, available: 0, type: 'NORMAL', name: 'USB Dongle',
+			},
+		]);
+
+		const response = await processOrder(orderId);
+
+		expect(response.status).toBe(500);
+		const [cable] = await database.select().from(products).where(eq(products.name, 'USB Cable'));
+		expect(cable!.available).toBe(29);
 	});
 
 	describe('NORMAL products', () => {

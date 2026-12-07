@@ -32,8 +32,9 @@ export async function cleanUp(databaseName: string) {
 export async function createDatabaseMock(): Promise<DatabaseMockContext> {
 	const randomName = uniqueNamesGenerator({dictionaries: [adjectives, colors, animals]}); // Big_red_donkey
 	const databaseName = `${UNIT_TEST_DB_PREFIX}${randomName}.db`;
-	const sqlite = new SqliteDatabase(databaseName);
+	// Create the schema before opening the connection, so the connection always sees the tables.
 	await exec(`pnpm drizzle-kit push --schema=src/db/schema.ts --dialect=sqlite --url=${databaseName}`);
+	const sqlite = new SqliteDatabase(databaseName);
 
 	const databaseMock = drizzle(sqlite, {
 		schema,
