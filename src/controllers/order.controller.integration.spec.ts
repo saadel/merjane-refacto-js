@@ -100,10 +100,11 @@ describe('OrderController Integration Tests', () => {
 		expect(notificationServiceMock.sendOutOfStockNotification).toHaveBeenCalledWith('Grapes');
 	});
 
-	it('should fail with a 500 when the order does not exist (legacy behaviour)', async () => {
+	it('should return 404 when the order does not exist', async () => {
 		const response = await processOrder(999);
 
-		expect(response.status).toBe(500);
+		expect(response.status).toBe(404);
+		expect(response.body).toEqual({message: 'Order 999 not found'});
 	});
 
 	it('should fail with a 500 when processing a product fails', async () => {
